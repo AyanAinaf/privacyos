@@ -1,0 +1,6 @@
+{
+  "name": "PrivacyOS",
+  "description": "Consent. Control. Transparency. Full-stack privacy governance platform with purpose-based consent enforcement, cross-storage erasure, hash-chained audit logs, and rule-based breach detection.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

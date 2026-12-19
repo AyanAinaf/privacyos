@@ -1,0 +1,361 @@
+// PrivacyOS Database Schema
+// Designed on SQLite for the initial MVP and structured for direct migration to PostgreSQL
+// (change provider to "postgresql" and update DATABASE_URL).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// STORAGE LAYER 1: Identity & Personal Profile Store
+// ============================================================================
+
+model User {
+  id           String    @id
+  email        String    @unique
+  passwordHash String?
+  role         String    @default("USER") // "ADMIN" | "USER"
+  name         String
+  phone        String?
+  location     String?
+  isAnonymized Boolean   @default(false)
+  anonymizedAt DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  profile            UserProfile?
+  consentRecords     ConsentRecord[]
+  consentHistory     ConsentHistoryEvent[]
+  storageMappings    DataStorageMapping[]
+  activityRecords    UserActivityRecord[]
+  loginHistory       LoginHistory[]
+  analyticsRecords   AnalyticsRecord[]
+  erasureRequests    ErasureRequest[]
+  erasureCerts       ErasureCertificate[]
+  retentionNotices   RetentionNotification[]
+  marketingLogs      MarketingDispatchLog[]
+
+  @@map("users")
+}
+
+model UserProfile {
+  id              String   @id @default(cuid())
+  userId          String   @unique
+  fullName        String
+  email           String
+  phone           String?
+  city            String?
+  country         String?
+  marketingEmail  String?
+  preferencesJson String   @default("{}")
+  isAnonymized    Boolean  @default(false)
+  updatedAt       DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_profiles")
+}
+
+// ============================================================================
+// STORAGE LAYER 2: Activity, Login & Analytics Store
+// ============================================================================
+
+model UserActivityRecord {
+  id         String   @id @default(cuid())
+  userId     String?
+  action     String
+  resource   String
+  metadata   String   @default("{}")
+  ipAddress  String?
+  anonymized Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  expiresAt  DateTime
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("user_activity_records")
+}
+
+model LoginHistory {
+  id         String   @id @default(cuid())
+  userId     String?
+  device     String
+  location   String
+  ipAddress  String
+  anonymized Boolean  @default(false)
+  loggedInAt DateTime @default(now())
+  expiresAt  DateTime
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("login_history")
+}
+
+model AnalyticsRecord {
+  id         String   @id @default(cuid())
+  userId     String?
+  eventName  String
+  category   String
+  sessionRef String
+  durationMs Int      @default(0)
+  anonymized Boolean  @default(false)
+  recordedAt DateTime @default(now())
+  expiresAt  DateTime
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("analytics_records")
+}
+
+// ============================================================================
+// CORE MODULE 1: Purpose-Based Consent Engine & Tamper-Evident History
+// ============================================================================
+
+model ConsentRecord {
+  id          String    @id @default(cuid())
+  userId      String
+  dataField   String
+  purpose     String
+  purposeKey  String
+  status      String    // "GRANTED" | "DENIED" | "WITHDRAWN"
+  legalBasis  String    @default("Explicit Consent")
+  description String
+  required    Boolean   @default(false)
+  grantedAt   DateTime?
+  withdrawnAt DateTime?
+  updatedAt   DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, purposeKey])
+  @@index([userId])
+  @@map("consent_records")
+}
+
+model ConsentHistoryEvent {
+  id            String   @id @default(cuid())
+  sequence      Int      @unique
+  eventId       String   @unique
+  userId        String
+  dataField     String
+  purpose       String
+  purposeKey    String
+  previousState String
+  newState      String
+  actorId       String
+  reason        String
+  timestamp     DateTime @default(now())
+  previousHash  String
+  currentHash   String
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("consent_history_events")
+}
+
+model MarketingDispatchLog {
+  id        String   @id @default(cuid())
+  userId    String
+  channel   String   // "EMAIL" | "SMS" | "LOCATION" | "ANALYTICS"
+  campaign  String
+  subject   String
+  status    String   // "SENT" | "BLOCKED_BY_CONSENT"
+  reason    String
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("marketing_dispatch_logs")
+}
+
+// ============================================================================
+// CORE MODULE 2: Data Lineage, Erasure Engine & Retention Policies
+// ============================================================================
+
+model DataStorageMapping {
+  id              String   @id @default(cuid())
+  userId          String
+  dataField       String
+  storageLayer    String   // "STORAGE_LAYER_1" | "STORAGE_LAYER_2"
+  layerLabel      String
+  tableName       String
+  columnName      String
+  classification  String   // "PII" | "CONTACT" | "BEHAVIORAL" | "LOCATION"
+  erasureStrategy String   // "ANONYMIZE" | "DELETE"
+  retentionDays   Int
+  lastVerifiedAt  DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("data_storage_mappings")
+}
+
+model ErasureRequest {
+  id                      String    @id @default(cuid())
+  requestId               String    @unique
+  userId                  String
+  status                  String    // "PENDING" | "DISCOVERED" | "COMPLETED" | "FAILED"
+  requestType             String    // "USER_REQUEST" | "RETENTION_EXPIRY"
+  reason                  String    @default("Right to erasure request")
+  discoveredLocationsJson String    @default("[]")
+  summaryJson             String    @default("{}")
+  certificateId           String?
+  requestedAt             DateTime  @default(now())
+  completedAt             DateTime?
+
+  user        User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  certificate ErasureCertificate?
+
+  @@index([userId])
+  @@map("erasure_requests")
+}
+
+model ErasureCertificate {
+  id                            String   @id @default(cuid())
+  certificateId                 String   @unique
+  userId                        String
+  erasureRequestId              String   @unique
+  requestId                     String
+  requestTimestamp              DateTime
+  completionTimestamp           DateTime
+  storageLocationsProcessedJson String
+  status                        String   // "VERIFIED_ERASED" | "PARTIAL"
+  verificationResultsJson       String
+  certificateIntegrityHash      String
+  notice                        String
+
+  user           User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  erasureRequest ErasureRequest @relation(fields: [erasureRequestId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("erasure_certificates")
+}
+
+model RetentionPolicy {
+  id                String    @id @default(cuid())
+  policyKey         String    @unique
+  dataCategory      String
+  storageLayer      String
+  tableName         String
+  retentionDays     Int
+  advanceNoticeDays Int       @default(7)
+  action            String    // "DELETE" | "ANONYMIZE"
+  enabled           Boolean   @default(true)
+  lastRunAt         DateTime?
+  updatedAt         DateTime  @updatedAt
+
+  notifications RetentionNotification[]
+
+  @@map("retention_policies")
+}
+
+model RetentionNotification {
+  id                String   @id @default(cuid())
+  userId            String?
+  policyId          String
+  dataCategory      String
+  recordCount       Int
+  scheduledExpiryAt DateTime
+  status            String   // "PENDING" | "EXECUTED"
+  isSimulated       Boolean  @default(false)
+  message           String
+  createdAt         DateTime @default(now())
+
+  user   User?           @relation(fields: [userId], references: [id], onDelete: SetNull)
+  policy RetentionPolicy @relation(fields: [policyId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("retention_notifications")
+}
+
+// ============================================================================
+// CORE MODULE 3: Breach Detection & Security Incidents
+// ============================================================================
+
+model SecurityEvent {
+  id                  String   @id @default(cuid())
+  eventId             String   @unique
+  eventType           String   // "BULK_EXPORT" | "DATABASE_ACCESS" | "UNAUTHORIZED_FIELD_ACCESS" | "REPEATED_ACCESS"
+  actorId             String
+  endpoint            String
+  targetTable         String
+  requestedFieldsJson String
+  recordCount         Int
+  affectedUserIdsJson String
+  outcome             String   // "ALLOWED" | "BLOCKED"
+  severity            String   // "LOW" | "MEDIUM" | "HIGH" | "CRITICAL"
+  detectionRule       String
+  details             String
+  createdAt           DateTime @default(now())
+
+  incident BreachIncident?
+
+  @@map("security_events")
+}
+
+model BreachIncident {
+  id                     String    @id @default(cuid())
+  incidentId             String    @unique
+  securityEventId        String    @unique
+  severity               String    // "MEDIUM" | "HIGH" | "CRITICAL"
+  suspiciousActivityType String
+  affectedUserIdsJson    String
+  exposedFieldsJson      String
+  affectedUserCount      Int
+  detectionReason        String
+  mitigationStatus       String    // "CONTAINED" | "INVESTIGATING" | "RESOLVED"
+  actionTaken            String
+  notes                  String    @default("")
+  detectedAt             DateTime  @default(now())
+  resolvedAt             DateTime?
+
+  securityEvent SecurityEvent @relation(fields: [securityEventId], references: [id], onDelete: Cascade)
+
+  @@map("breach_incidents")
+}
+
+// ============================================================================
+// GLOBAL HASH-CHAINED AUDIT LOG & SYSTEM SETTINGS
+// ============================================================================
+
+model AuditLog {
+  id           String   @id @default(cuid())
+  sequence     Int      @unique
+  eventId      String   @unique
+  category     String   // "CONSENT" | "ERASURE" | "RETENTION" | "SECURITY" | "AUTH" | "SYSTEM"
+  action       String
+  actorId      String
+  actorRole    String
+  targetUserId String?
+  summary      String
+  metadataJson String   @default("{}")
+  timestamp    DateTime @default(now())
+  previousHash String
+  currentHash  String
+
+  @@index([category])
+  @@index([targetUserId])
+  @@map("audit_logs")
+}
+
+model SystemSetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+
+  @@map("system_settings")
+}
